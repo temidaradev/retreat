@@ -1,7 +1,9 @@
 import { UserButton } from '@clerk/clerk-react'
-import { Plus, Receipt, Calendar, AlertTriangle, Upload, Search, TrendingUp } from 'lucide-react'
-import { useState, useEffect } from 'react'
-import { apiService, type ReceiptData } from '../services/api'
+import { Plus, Receipt, Calendar, AlertTriangle, Upload, Search, TrendingUp, Heart } from 'lucide-react'
+import { useState, useEffect, useRef } from 'react'
+import { apiService, type ReceiptData, type SponsorshipStatus } from '../../services/api'
+import { SPONSORSHIP_STATUS } from '../../constants'
+import SponsorshipModal from '../forms/SponsorshipModal'
 
 export default function Dashboard() {
   const [searchTerm, setSearchTerm] = useState('')
@@ -9,10 +11,26 @@ export default function Dashboard() {
   const [receipts, setReceipts] = useState<ReceiptData[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [emailText, setEmailText] = useState('')
+  const [processing, setProcessing] = useState(false)
+  const [showSponsorshipModal, setShowSponsorshipModal] = useState(false)
+  const [sponsorshipStatus, setSponsorshipStatus] = useState<SponsorshipStatus | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     loadReceipts()
+    loadSponsorshipStatus()
   }, [])
+
+  const loadSponsorshipStatus = async () => {
+    try {
+      const status = await apiService.getSponsorshipStatus()
+      setSponsorshipStatus(status)
+    } catch (err) {
+      console.error('Error loading sponsorship status:', err)
+    }
+  }
 
   const loadReceipts = async () => {
     try {
@@ -53,6 +71,107 @@ export default function Dashboard() {
     }
   }
 
+  const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (file) {
+      if (file.type === 'application/pdf') {
+        setSelectedFile(file)
+        setEmailText('') // Clear email text when file is selected
+      } else {
+        alert('Please select a PDF file')
+      }
+    }
+  }
+
+  const handleUploadAreaClick = () => {
+    fileInputRef.current?.click()
+  }
+
+  const handleDragOver = (event: React.DragEvent) => {
+    event.preventDefault()
+  }
+
+  const handleDrop = (event: React.DragEvent) => {
+    event.preventDefault()
+    const file = event.dataTransfer.files[0]
+    if (file && file.type === 'application/pdf') {
+      setSelectedFile(file)
+      setEmailText('') // Clear email text when file is dropped
+    } else {
+      alert('Please drop a PDF file')
+    }
+  }
+
+  const handleProcessReceipt = async () => {
+    if (!selectedFile && !emailText.trim()) {
+      alert('Please upload a PDF file or paste email text')
+      return
+    }
+
+    setProcessing(true)
+    try {
+      let parsedData;
+      
+      if (selectedFile) {
+        // Convert file to base64
+        const base64Content = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onload = () => {
+            const result = reader.result as string
+            // Remove data:application/pdf;base64, prefix
+            const base64 = result.split(',')[1]
+            resolve(base64)
+          }
+          reader.onerror = reject
+          reader.readAsDataURL(selectedFile)
+        })
+
+        // Parse PDF
+        const response = await apiService.parsePDF(base64Content)
+        parsedData = response.parsed_data
+      } else {
+        // Parse email
+        const response = await apiService.parseEmail(emailText)
+        parsedData = response.parsed_data
+      }
+
+      // Create receipt with parsed data
+      const receiptData = {
+        store: parsedData.store || 'Unknown Store',
+        item: parsedData.item || 'Unknown Item',
+        purchase_date: parsedData.purchase_date,
+        warranty_expiry: parsedData.warranty_expiry,
+        amount: parsedData.amount || 0,
+        currency: parsedData.currency || 'USD',
+        original_email: selectedFile ? `PDF: ${selectedFile.name}` : emailText
+      }
+
+      await apiService.createReceipt(receiptData)
+      
+      // Refresh receipts list
+      await loadReceipts()
+      
+      // Close modal and reset form
+      setShowUploadModal(false)
+      resetUploadForm()
+      
+      alert('Receipt processed successfully!')
+    } catch (error) {
+      console.error('Error processing receipt:', error)
+      alert('Failed to process receipt. Please try again.')
+    } finally {
+      setProcessing(false)
+    }
+  }
+
+  const resetUploadForm = () => {
+    setSelectedFile(null)
+    setEmailText('')
+    if (fileInputRef.current) {
+      fileInputRef.current.value = ''
+    }
+  }
+
   return (
     <div className="min-h-screen" style={{ background: 'var(--color-bg-primary)' }}>
       {/* Header */}
@@ -74,8 +193,29 @@ export default function Dashboard() {
             <span className="text-phi-lg font-bold" style={{ color: 'var(--color-text-primary)' }}>
               Retreat
             </span>
+            {sponsorshipStatus?.status === 'active' && (
+              <div className="flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium" style={{ background: 'var(--color-warning-bg)', color: 'var(--color-warning)' }}>
+                <Heart className="w-3 h-3" />
+                Supporter
+              </div>
+            )}
           </div>
-          <UserButton afterSignOutUrl="/" />
+          <div className="flex items-center gap-phi">
+            <button
+              onClick={() => {
+                setShowSponsorshipModal(true)
+              }}
+              className="flex items-center gap-phi px-phi py-phi-sm rounded-phi-md text-phi-sm font-medium transition-all duration-200 hover-lift"
+              style={{
+                background: sponsorshipStatus?.status === SPONSORSHIP_STATUS.ACTIVE ? 'var(--color-bg-tertiary)' : 'var(--color-accent-500)',
+                color: sponsorshipStatus?.status === SPONSORSHIP_STATUS.ACTIVE ? 'var(--color-text-primary)' : 'white'
+              }}
+            >
+              <Heart className="w-4 h-4" />
+              {sponsorshipStatus?.status === SPONSORSHIP_STATUS.ACTIVE ? 'Manage' : 'Support'}
+            </button>
+            <UserButton afterSignOutUrl="/" />
+          </div>
         </div>
       </header>
 
@@ -411,26 +551,46 @@ export default function Dashboard() {
                   <div 
                     className="border-2 border-dashed rounded-phi-lg p-phi-xl text-center transition-all duration-200 cursor-pointer group mx-auto"
                     style={{ 
-                      borderColor: 'var(--color-border)',
+                      borderColor: selectedFile ? 'var(--color-success)' : 'var(--color-border)',
                       maxWidth: '400px'
                     }}
+                    onClick={handleUploadAreaClick}
+                    onDragOver={handleDragOver}
+                    onDrop={handleDrop}
                     onMouseEnter={(e) => {
                       e.currentTarget.style.borderColor = 'var(--color-accent-500)';
                       e.currentTarget.style.background = 'var(--color-info-bg)';
                     }}
                     onMouseLeave={(e) => {
-                      e.currentTarget.style.borderColor = 'var(--color-border)';
+                      e.currentTarget.style.borderColor = selectedFile ? 'var(--color-success)' : 'var(--color-border)';
                       e.currentTarget.style.background = 'transparent';
                     }}
                   >
                     <Upload 
                       className="icon-phi-md mx-auto mb-phi group-hover:scale-110 transition-transform duration-200" 
-                      style={{ color: 'var(--color-accent-400)' }}
+                      style={{ color: selectedFile ? 'var(--color-success)' : 'var(--color-accent-400)' }}
                     />
-                    <p className="text-phi-sm" style={{ color: 'var(--color-text-secondary)' }}>
-                      Click to upload or drag and drop
-                    </p>
-                    <input type="file" accept=".pdf" className="hidden" />
+                    {selectedFile ? (
+                      <div>
+                        <p className="text-phi-sm font-medium" style={{ color: 'var(--color-success)' }}>
+                          {selectedFile.name}
+                        </p>
+                        <p className="text-phi-xs mt-1" style={{ color: 'var(--color-text-tertiary)' }}>
+                          Click to change file
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="text-phi-sm" style={{ color: 'var(--color-text-secondary)' }}>
+                        Click to upload or drag and drop
+                      </p>
+                    )}
+                    <input 
+                      ref={fileInputRef}
+                      type="file" 
+                      accept=".pdf" 
+                      className="hidden" 
+                      onChange={handleFileSelect}
+                    />
                   </div>
                 </div>
                 
@@ -440,6 +600,16 @@ export default function Dashboard() {
                   </label>
                   <textarea
                     placeholder="Paste the email content here..."
+                    value={emailText}
+                    onChange={(e) => {
+                      setEmailText(e.target.value)
+                      if (e.target.value.trim()) {
+                        setSelectedFile(null) // Clear file when email text is entered
+                        if (fileInputRef.current) {
+                          fileInputRef.current.value = ''
+                        }
+                      }
+                    }}
                     className="w-full px-phi py-phi border rounded-phi-md focus-ring text-phi-base mx-auto"
                     style={{ 
                       height: 'calc(var(--space-2xl) * 2)',
@@ -455,7 +625,10 @@ export default function Dashboard() {
               
               <div className="flex gap-phi mt-phi-lg justify-center">
                 <button
-                  onClick={() => setShowUploadModal(false)}
+                  onClick={() => {
+                    setShowUploadModal(false)
+                    resetUploadForm()
+                  }}
                   className="btn-phi-md border font-medium hover-lift transition-all duration-200"
                   style={{
                     borderColor: 'var(--color-border)',
@@ -467,7 +640,9 @@ export default function Dashboard() {
                   Cancel
                 </button>
                 <button 
-                  className="btn-phi-md font-medium hover-lift transition-all duration-200"
+                  onClick={handleProcessReceipt}
+                  disabled={processing}
+                  className="btn-phi-md font-medium hover-lift transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
                   style={{
                     background: 'linear-gradient(135deg, var(--color-accent-500), var(--color-accent-600))',
                     color: 'white',
@@ -475,13 +650,23 @@ export default function Dashboard() {
                     minWidth: '120px'
                   }}
                 >
-                  Process Receipt
+                  {processing ? 'Processing...' : 'Process Receipt'}
                 </button>
               </div>
             </div>
           </div>
         </div>
       )}
+
+      {/* Sponsorship Modal */}
+      <SponsorshipModal
+        isOpen={showSponsorshipModal}
+        onClose={() => setShowSponsorshipModal(false)}
+        onSponsorshipChange={() => {
+          loadSponsorshipStatus()
+          loadReceipts()
+        }}
+      />
     </div>
   )
 }
